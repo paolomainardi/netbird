@@ -59,6 +59,8 @@ type NetworkMapData struct { //nolint:revive // established name across the code
 	// resolve the zone apex a private service's records hang under.
 	Domains []nmdata.ProxyDomain
 
+	// groupPositions indexes large, duplicate-free groups under peerGroupsOnce.
+	groupPositions map[string]map[string]int
 	peerGroupsOnce sync.Once
 	peerGroupsIdx  map[string]map[string]struct{}
 

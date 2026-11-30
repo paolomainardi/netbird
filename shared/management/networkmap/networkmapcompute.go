@@ -1,6 +1,9 @@
 package networkmap
 
 import (
+	"slices"
+	"sort"
+
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/types"
 )
@@ -244,7 +247,7 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 		}
 	}
 
-	filterGroupPeers(&components.Groups, components.Peers)
+	nmd.filterVisibleGroupPeers(components.Groups, components.Peers)
 	nmd.collectPostureFailedPeers(components, sourceFailures)
 
 	return components
@@ -254,9 +257,9 @@ func (nmd *NetworkMapData) getPeersGroupsPoliciesRoutes(
 	peerID string,
 	peerSSHEnabled bool,
 ) (map[string]*nmdata.Peer, map[string]*nmdata.Group, []*nmdata.Policy, []*nmdata.Route, authRequirements) {
-	relevantPeerIDs := make(map[string]*nmdata.Peer, len(nmd.Peers)/4)
-	relevantGroupIDs := make(map[string]*nmdata.Group, len(nmd.Groups)/4)
-	relevantPolicies := make([]*nmdata.Policy, 0, len(nmd.Policies))
+	relevantPeerIDs := make(map[string]*nmdata.Peer)
+	relevantGroupIDs := make(map[string]*nmdata.Group)
+	relevantPolicies := make([]*nmdata.Policy, 0)
 	relevantRoutes := make([]*nmdata.Route, 0, len(nmd.Routes))
 	authReqs := authRequirements{neededGroupIDs: make(map[string]struct{})}
 
@@ -656,11 +659,27 @@ func (nmd *NetworkMapData) forcesRoutingPeerDNSResolution(peerID string) bool {
 func (nmd *NetworkMapData) GetPeerGroups(peerID string) map[string]struct{} {
 	nmd.peerGroupsOnce.Do(func() {
 		idx := make(map[string]map[string]struct{}, len(nmd.Peers))
+		nmd.groupPositions = make(map[string]map[string]int)
 		for groupID, group := range nmd.Groups {
 			if group == nil {
 				continue
 			}
-			for _, pid := range group.Peers {
+			var positions map[string]int
+			// Small groups are cheaper to scan directly.
+			if len(group.Peers) >= 32 {
+				positions = make(map[string]int, len(group.Peers))
+				nmd.groupPositions[groupID] = positions
+			}
+			for i, pid := range group.Peers {
+				if positions != nil {
+					if _, duplicate := positions[pid]; duplicate {
+						// Keep duplicate entries in their original order via the scan path.
+						delete(nmd.groupPositions, groupID)
+						positions = nil
+					} else {
+						positions[pid] = i
+					}
+				}
 				set, ok := idx[pid]
 				if !ok {
 					set = make(map[string]struct{})
@@ -761,19 +780,31 @@ func peerInDistributionGroups(peerGroups map[string]struct{}, groups []string) b
 	return false
 }
 
-func filterGroupPeers(groups *map[string]*nmdata.Group, peers map[string]*nmdata.Peer) {
-	for groupID, groupInfo := range *groups {
-		filteredPeers := make([]string, 0, len(groupInfo.Peers))
-		for _, pid := range groupInfo.Peers {
-			if _, exists := peers[pid]; exists {
-				filteredPeers = append(filteredPeers, pid)
+func (nmd *NetworkMapData) filterVisibleGroupPeers(groups map[string]*nmdata.Group, peers map[string]*nmdata.Peer) {
+	for groupID, group := range groups {
+		// For sparse maps, intersect from the smaller side and restore group order.
+		var filtered []string
+		if positions := nmd.groupPositions[groupID]; positions != nil && len(peers) < len(group.Peers)/8 {
+			filtered = make([]string, 0, len(peers))
+			for id := range peers {
+				if _, ok := positions[id]; ok {
+					filtered = append(filtered, id)
+				}
+			}
+			sort.Slice(filtered, func(i, j int) bool { return positions[filtered[i]] < positions[filtered[j]] })
+		} else {
+			filtered = make([]string, 0, min(len(peers), len(group.Peers)))
+			for _, id := range group.Peers {
+				if _, ok := peers[id]; ok {
+					filtered = append(filtered, id)
+				}
 			}
 		}
-
-		if len(filteredPeers) != len(groupInfo.Peers) {
-			ng := groupInfo.Copy()
-			ng.Peers = filteredPeers
-			(*groups)[groupID] = ng
+		if len(filtered) != len(group.Peers) {
+			filteredGroup := *group
+			filteredGroup.Peers = filtered
+			filteredGroup.Resources = slices.Clone(group.Resources)
+			groups[groupID] = &filteredGroup
 		}
 	}
 }
