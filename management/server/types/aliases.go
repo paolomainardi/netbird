@@ -74,6 +74,7 @@ const (
 )
 
 const (
+	ResourceTypeSelf   = sharedtypes.ResourceTypeSelf
 	ResourceTypePeer   = sharedtypes.ResourceTypePeer
 	ResourceTypeDomain = sharedtypes.ResourceTypeDomain
 	ResourceTypeHost   = sharedtypes.ResourceTypeHost

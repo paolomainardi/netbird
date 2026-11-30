@@ -1955,3 +1955,40 @@ func TestResolveAffectedPeers_SourcePeerLeavesRouteAccessControlPolicy_Refreshes
 
 	assert.ElementsMatch(t, []string{peerIDs[0], peerIDs[2], peerIDs[3]}, result)
 }
+
+func TestSelfDestinationPeerRefresh(t *testing.T) {
+	_, s, accountID, peers, groups := setupAffectedPeersTest(t)
+	ctx := context.Background()
+	// Two peers can initiate the self rule. The third Alice device is only
+	// a destination, Bob is reached by an ordinary rule, and one peer is ownerless.
+	for i, owner := range []string{"alice", "alice", "alice", "bob"} {
+		p, err := s.GetPeerByID(ctx, store.LockingStrengthNone, accountID, peers[i])
+		require.NoError(t, err)
+		p.UserID = owner
+		require.NoError(t, s.SavePeer(ctx, accountID, p))
+	}
+	self := &types.Policy{ID: "own", AccountID: accountID, Enabled: true, Rules: []*types.PolicyRule{{
+		ID: "self", PolicyID: "own", Enabled: true, Sources: []string{groups[0], groups[1]}, DestinationResource: types.Resource{Type: types.ResourceTypeSelf},
+	}}}
+	require.NoError(t, s.SavePolicy(ctx, self))
+	refresh := func(i int) []string {
+		return resolveAffected(t, s, accountID, affectedpeers.Change{ChangedPeerIDs: []string{peers[i]}})
+	}
+	require.ElementsMatch(t, peers[:3], refresh(0))
+	require.ElementsMatch(t, peers[:3], refresh(2))
+	require.ElementsMatch(t, []string{peers[3]}, refresh(3))
+	require.ElementsMatch(t, []string{peers[4]}, refresh(4))
+	ordinary := &types.Policy{ID: "support", AccountID: accountID, Enabled: true, Rules: []*types.PolicyRule{{
+		ID: "support-rule", PolicyID: "support", Enabled: true, Sources: []string{groups[0]}, Destinations: []string{groups[3]},
+	}}}
+	require.NoError(t, s.SavePolicy(ctx, ordinary))
+	policyEdit := affectedpeers.Change{Policies: []*types.Policy{ordinary}}
+	require.ElementsMatch(t, []string{peers[0], peers[3]}, resolveAffected(t, s, accountID, policyEdit))
+	require.ElementsMatch(t, peers[:4], refresh(0))
+	require.ElementsMatch(t, []string{peers[0], peers[3]}, refresh(3))
+	change := affectedpeers.Change{ChangedPeerIDs: []string{peers[0]}}
+	snap, err := affectedpeers.Load(ctx, s, accountID, change)
+	require.NoError(t, err)
+	require.NoError(t, s.DeletePeer(ctx, accountID, peers[0]))
+	require.ElementsMatch(t, peers[:4], snap.Expand(ctx, accountID, change))
+}

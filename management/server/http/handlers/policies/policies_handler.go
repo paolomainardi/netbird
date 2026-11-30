@@ -153,6 +153,12 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 		hasDestinations := rule.Destinations != nil
 		hasDestinationResource := rule.DestinationResource != nil
 
+		self := rule.DestinationSelf != nil && *rule.DestinationSelf
+		if self && (hasDestinations || hasDestinationResource || len(req.Rules) != 1) ||
+			hasDestinationResource && rule.DestinationResource.Type == "self" || hasSourceResource && rule.SourceResource.Type == "self" {
+			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "self must be the exclusive destination of a single-rule policy"), w)
+			return
+		}
 		if hasSources && hasSourceResource {
 			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "specify either sources or  source resources, not both"), w)
 			return
@@ -163,7 +169,7 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 			return
 		}
 
-		if !(hasSources || hasSourceResource) || !(hasDestinations || hasDestinationResource) {
+		if !(hasSources || hasSourceResource) || !(hasDestinations || hasDestinationResource || self) {
 			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "specify either sources or source resources and destinations or destination resources"), w)
 			return
 		}
@@ -186,6 +192,9 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 			pr.SourceResource = *sourceResource
 		}
 
+		if self {
+			pr.DestinationResource.Type = types.ResourceTypeSelf
+		}
 		if hasDestinations {
 			pr.Destinations = *rule.Destinations
 		}
@@ -451,7 +460,13 @@ func toPolicyResponse(groups []*types.Group, policy *types.Policy) *api.Policy {
 				cache[gid] = minimum
 			}
 		}
-		rule.Destinations = &destinations
+		if r.DestinationResource.Type == types.ResourceTypeSelf {
+			self := true
+			rule.DestinationSelf = &self
+			rule.DestinationResource = nil
+		} else {
+			rule.Destinations = &destinations
+		}
 
 		ap.Rules = append(ap.Rules, rule)
 	}

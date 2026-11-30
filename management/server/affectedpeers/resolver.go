@@ -48,17 +48,19 @@ func SetAgentNetworkSynthesizer(fn func(ctx context.Context, s store.Store, acco
 // Loaded in-tx, walked by Expand after commit. Only the collections the Change
 // can touch are loaded; the rest stay nil (see Load).
 type Snapshot struct {
-	policies       []*types.Policy
-	routes         []*route.Route
-	nsGroups       []*nbdns.NameServerGroup
-	zones          []*zones.Zone
-	dnsSettings    *types.DNSSettings
-	routers        []*routerTypes.NetworkRouter
-	resources      []*resourceTypes.NetworkResource
-	services       []*rpservice.Service
-	proxyByCluster map[string][]string
-	groups         map[string]*types.Group
-	groupPeers     map[string]map[string]struct{} // groupID -> member peer IDs
+	selfOwnerByPeer  map[string]string
+	selfPeersByOwner map[string][]string
+	policies         []*types.Policy
+	routes           []*route.Route
+	nsGroups         []*nbdns.NameServerGroup
+	zones            []*zones.Zone
+	dnsSettings      *types.DNSSettings
+	routers          []*routerTypes.NetworkRouter
+	resources        []*resourceTypes.NetworkResource
+	services         []*rpservice.Service
+	proxyByCluster   map[string][]string
+	groups           map[string]*types.Group
+	groupPeers       map[string]map[string]struct{} // groupID -> member peer IDs
 }
 
 // Load reads the collections a Change requires, inside the caller's tx. It mirrors
@@ -76,7 +78,60 @@ func Load(ctx context.Context, s store.Store, accountID string, c Change) (*Snap
 		return nil, err
 	}
 
+	if err := snap.loadChangedPeerOwners(ctx, s, accountID, c); err != nil {
+		return nil, err
+	}
 	return snap, nil
+}
+
+// For peer-only changes (including enrollment and deletion), the self rule
+// can reach only devices of the changed owners. Other dependencies still walk
+// their ordinary paths. Structural changes retain the conservative refresh.
+func (snap *Snapshot) loadChangedPeerOwners(ctx context.Context, s store.Store, accountID string, c Change) error {
+	ids := c.ChangedPeerIDs
+	c.ChangedPeerIDs = nil
+	if len(ids) == 0 || !c.IsEmpty() || !hasEnabledSelfRule(snap.policies) {
+		return nil
+	}
+	peers, err := s.GetPeersByIDs(ctx, store.LockingStrengthNone, accountID, ids)
+	if err != nil {
+		return err
+	}
+	snap.selfOwnerByPeer = make(map[string]string)
+	snap.selfPeersByOwner = make(map[string][]string)
+	for _, p := range peers {
+		if p.UserID == "" || p.ProxyMeta.Embedded {
+			continue
+		}
+		snap.selfOwnerByPeer[p.ID] = p.UserID
+		if _, ok := snap.selfPeersByOwner[p.UserID]; ok {
+			continue
+		}
+		cohort, err := s.GetUserPeers(ctx, store.LockingStrengthNone, accountID, p.UserID)
+		if err != nil {
+			return err
+		}
+		for _, other := range cohort {
+			if !other.ProxyMeta.Embedded {
+				snap.selfPeersByOwner[p.UserID] = append(snap.selfPeersByOwner[p.UserID], other.ID)
+			}
+		}
+	}
+	return nil
+}
+
+func hasEnabledSelfRule(policies []*types.Policy) bool {
+	for _, p := range policies {
+		if p == nil || !p.Enabled {
+			continue
+		}
+		for _, rule := range p.Rules {
+			if rule != nil && rule.Enabled && rule.DestinationResource.Type == types.ResourceTypeSelf {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // loadCollections reads the policy/route/nameserver/dns/router/resource/proxy
@@ -369,6 +424,16 @@ func (s policySide) opposite() policySide {
 // Routes, nameserver groups, DNS zones, DNS and embedded-proxy services distribute to their own
 // member peers, outside the policy graph, and are folded here too.
 func (r *resolver) walk() {
+	// Policy edits carry the old and new versions, including a withdrawn self rule.
+	otherChanges := r.change
+	otherChanges.Policies = nil
+	if r.snap.selfOwnerByPeer == nil && (hasEnabledSelfRule(r.change.Policies) || (!otherChanges.IsEmpty() && hasEnabledSelfRule(r.snap.policies))) {
+		for id, g := range r.snap.groups {
+			if g.IsGroupAll() {
+				r.affectedGroups[id] = struct{}{}
+			}
+		}
+	}
 	for _, policy := range r.bothSidesPolicies() {
 		r.foldPolicySide(policy, sideSource)
 		r.foldPolicySide(policy, sideDestination)
@@ -604,10 +669,33 @@ func (r *resolver) collectFromPolicies() {
 			if !rule.Enabled {
 				continue // a disabled rule grants no access
 			}
+			if rule.DestinationResource.Type == types.ResourceTypeSelf && r.snap.selfOwnerByPeer != nil {
+				for peerID, owner := range r.snap.selfOwnerByPeer {
+					sourceChanged := r.isSelfRuleSource(rule, peerID)
+					for _, id := range r.snap.selfPeersByOwner[owner] {
+						if sourceChanged || r.isSelfRuleSource(rule, id) {
+							r.affectedPeers[id] = struct{}{}
+						}
+					}
+				}
+				continue
+			}
 			r.foldRuleSideIfChanged(policy, rule, sideSource)
 			r.foldRuleSideIfChanged(policy, rule, sideDestination)
 		}
 	}
+}
+
+func (r *resolver) isSelfRuleSource(rule *types.PolicyRule, id string) bool {
+	if rule.SourceResource.Type == types.ResourceTypePeer && rule.SourceResource.ID == id {
+		return true
+	}
+	for _, group := range rule.Sources {
+		if isInSet(id, r.snap.groupPeers[group]) {
+			return true
+		}
+	}
+	return false
 }
 
 // foldRuleSideIfChanged: when a changed group or direct peer sits on `side` of the

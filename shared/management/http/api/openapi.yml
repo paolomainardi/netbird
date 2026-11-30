@@ -1455,6 +1455,9 @@ components:
     PolicyRuleMinimum:
       type: object
       properties:
+        destination_self:
+          description: Select peers registered to the same human user as the source. Exclusive with other destinations.
+          type: boolean
         name:
           description: Policy rule name identifier
           type: string

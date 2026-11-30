@@ -603,7 +603,7 @@ func decodePolicyRuleColumns(p Policy, pr func() *nmdata.PolicyRule, resourceIdx
 			groupIdx[p.ID][dst] = struct{}{}
 		}
 	}
-	if len(p.DestinationResource) > 0 {
+	if len(p.DestinationResource) > 0 && pr().DestinationResource.Type != "self" {
 		if _, ok := resourceIdx[p.ID]; !ok {
 			resourceIdx[p.ID] = make(map[string]any)
 		}

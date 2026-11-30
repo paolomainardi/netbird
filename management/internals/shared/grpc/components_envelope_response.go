@@ -46,6 +46,9 @@ func ToComponentSyncResponse(
 	//
 	// TODO (dmitri) consider using invariants?
 	//
+	if components != nil && len(components.SelfRules) > 0 {
+		return ToSyncResponse(ctx, config, httpConfig, deviceFlowConfig, peer, turnCredentials, relayCredentials, components.Calculate(ctx), dnsName, checks, nil, settings, extraSettings, peerGroups, dnsFwdPort)
+	}
 	enableSSH := computeSSHEnabledForPeer(components, peer)
 	peerConfig := toPeerConfig(peer, components.Network, dnsName, settings, httpConfig, deviceFlowConfig, enableSSH, components.ForceRoutingPeerDNSResolution)
 

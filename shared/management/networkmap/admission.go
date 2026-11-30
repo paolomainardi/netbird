@@ -29,8 +29,10 @@ type policyAdmission struct {
 }
 
 type ruleAdmission struct {
-	sources      admittedPeers
-	destinations admittedPeers
+	ownerSourcesOnce sync.Once
+	ownerSources     map[string][]*nmdata.Peer
+	sources          admittedPeers
+	destinations     admittedPeers
 }
 
 // admittedPeers is the admission of one policy side: the peers that exist, are
@@ -94,6 +96,30 @@ func (nmd *NetworkMapData) ruleAdmissions(policy *nmdata.Policy, i int) (*admitt
 		return nmd.admitSide(rule.Destinations, rule.DestinationResource, nil, failed)
 	})
 	return src, dst
+}
+
+// selfRulePeers shares the validated destinations and posture-admitted sources
+// across recipients of the same immutable account snapshot.
+func (nmd *NetworkMapData) selfRulePeers(policy *nmdata.Policy, i int, owner string) (sources, destinations []*nmdata.Peer) {
+	nmd.ownerPeersOnce.Do(func() {
+		nmd.ownerPeers = make(map[string][]*nmdata.Peer)
+		for id := range nmd.ValidatedPeers {
+			if p := nmd.Peers[id]; p != nil && p.UserID != "" && !p.ProxyMeta.Embedded {
+				nmd.ownerPeers[p.UserID] = append(nmd.ownerPeers[p.UserID], p)
+			}
+		}
+	})
+	ra := &nmd.admissions().policies[policy].rules[i]
+	ra.ownerSourcesOnce.Do(func() {
+		src, _ := nmd.ruleAdmissions(policy, i)
+		ra.ownerSources = make(map[string][]*nmdata.Peer)
+		for _, id := range src.peers {
+			if p := nmd.Peers[id]; p != nil && p.UserID != "" && !p.ProxyMeta.Embedded {
+				ra.ownerSources[p.UserID] = append(ra.ownerSources[p.UserID], p)
+			}
+		}
+	})
+	return ra.ownerSources[owner], nmd.ownerPeers[owner]
 }
 
 // resourcePolicySources returns the admitted source peers of a resource policy across

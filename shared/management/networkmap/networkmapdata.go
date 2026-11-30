@@ -59,6 +59,9 @@ type NetworkMapData struct { //nolint:revive // established name across the code
 	// resolve the zone apex a private service's records hang under.
 	Domains []nmdata.ProxyDomain
 
+	ownerPeersOnce sync.Once
+	ownerPeers     map[string][]*nmdata.Peer
+
 	peerGroupsOnce sync.Once
 	peerGroupsIdx  map[string]map[string]struct{}
 

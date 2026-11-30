@@ -2136,3 +2136,38 @@ func TestFilterDNSRecordsByPeers(t *testing.T) {
 		})
 	}
 }
+
+func TestSelfDestinationKeepsRuleEndpointsAndSSHOwner(t *testing.T) {
+	laptop, workstation, bob := newPeer("laptop", 1), newPeer("workstation", 2), newPeer("bob", 3)
+	laptop.UserID, workstation.UserID, bob.UserID = "alice", "alice", "bob"
+	workstation.SSHEnabled = true
+	nmd := newNMD(laptop, workstation, bob)
+	nmd.AllowedUserIDs = map[string]struct{}{"alice": {}, "bob": {}}
+	addGroup(nmd, "source", laptop.ID)
+	addGroup(nmd, "bob", bob.ID)
+	addGroup(nmd, "workstation", workstation.ID)
+	self := newRule([]string{"source"}, nil)
+	self.Protocol = "all"
+	self.DestinationResource = nmdata.Resource{Type: string(nbtypes.ResourceTypeSelf)}
+	other := newRule([]string{"bob"}, []string{"workstation"})
+	other.Ports = []string{"443"}
+	nmd.Policies = []*nmdata.Policy{newPolicy("own", self), newPolicy("ordinary", other)}
+	m := compute(nmd, workstation.ID).Calculate(context.Background())
+	require.True(t, m.EnableSSH)
+	require.Equal(t, map[string]map[string]struct{}{"*": {"alice": {}}}, m.AuthorizedUsers)
+	require.Len(t, m.Peers, 2)
+	for _, fw := range m.FirewallRules {
+		if fw.PeerIP == bob.IP.String() {
+			require.Equal(t, "443", fw.Port)
+		}
+	}
+	// A singleton cannot enable SSH for itself through an empty owner match.
+	only := newNMD(laptop)
+	laptop.SSHEnabled = true
+	only.AllowedUserIDs = nmd.AllowedUserIDs
+	addGroup(only, "source", laptop.ID)
+	only.Policies = []*nmdata.Policy{newPolicy("singleton", self)}
+	empty := compute(only, laptop.ID).Calculate(context.Background())
+	require.False(t, empty.EnableSSH)
+	require.Empty(t, empty.Peers)
+}

@@ -213,6 +213,13 @@ func validatePolicy(ctx context.Context, transaction store.Store, accountID stri
 
 		ruleCopy.Sources = getValidGroupIDs(groups, ruleCopy.Sources)
 		ruleCopy.Destinations = getValidGroupIDs(groups, ruleCopy.Destinations)
+		if ruleCopy.DestinationResource.Type == types.ResourceTypeSelf {
+			groupSource := len(ruleCopy.Sources) > 0 && ruleCopy.SourceResource.Type == ""
+			peerSource := len(ruleCopy.Sources) == 0 && ruleCopy.SourceResource.Type == types.ResourceTypePeer && ruleCopy.SourceResource.ID != ""
+			if len(policy.Rules) != 1 || len(rule.Destinations) != 0 || ruleCopy.DestinationResource.ID != "" || !(groupSource || peerSource) {
+				return nil, status.Errorf(status.InvalidArgument, "self requires one source selector and no other destination")
+			}
+		}
 		policy.Rules[i] = ruleCopy
 	}
 

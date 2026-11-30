@@ -17,8 +17,14 @@ import (
 	auth "github.com/netbirdio/netbird/shared/sessionauth"
 )
 
+// SelfEndpoints contains the admitted remote endpoints for one rule and one recipient.
+type SelfEndpoints struct {
+	Sources, Destinations []*nmdata.Peer
+	LocalSource           bool
+}
 type NetworkMapComponents struct {
-	PeerID string
+	SelfRules map[*nmdata.PolicyRule]SelfEndpoints
+	PeerID    string
 
 	Network          *nmdata.Network
 	AccountSettings  *nmdata.AccountSettingsInfo
@@ -283,6 +289,40 @@ func (c *NetworkMapComponents) applyPolicyRule(
 		},
 		GetAllowedUserIDs: c.getAllowedUserIDs,
 		SSHUserDenied:     c.IsAuthorizedUserDenied,
+	}
+	if rule.DestinationResource.Type == string(ResourceTypeSelf) {
+		ends, ok := c.SelfRules[rule]
+		if !ok {
+			return
+		}
+		sourcePeers, destinationPeers = ends.Sources, ends.Destinations
+		peerInSources, peerInDestinations = ends.LocalSource, len(ends.Sources) > 0
+		owner := targetPeer.UserID
+		ownerSet := func() map[string]struct{} { return map[string]struct{}{owner: {}} }
+		cb.GetAllowedUserIDs = ownerSet
+		allowedLogins := make(map[string]map[string]struct{})
+		if len(rule.AuthorizedGroups) == 0 {
+			allowedLogins[auth.Wildcard] = ownerSet()
+		} else {
+			c.collectAuthorizedUsers(ctx, rule, allowedLogins)
+			for login, users := range allowedLogins {
+				if _, ok := users[owner]; !ok {
+					delete(allowedLogins, login)
+				} else {
+					allowedLogins[login] = ownerSet()
+				}
+			}
+		}
+		cb.SSHUserDenied = func(*nmdata.PolicyRule) bool { return len(allowedLogins) == 0 }
+		cb.CollectSSHUsers = func(_ *nmdata.PolicyRule, target map[string]map[string]struct{}) {
+			for login := range allowedLogins {
+				if target[login] == nil {
+					target[login] = ownerSet()
+				} else {
+					target[login][owner] = struct{}{}
+				}
+			}
+		}
 	}
 	ApplyResolvedRuleToState(rule, sourcePeers, destinationPeers, peerInSources, peerInDestinations, targetPeer.SSHEnabled, generateResources, cb, state)
 }

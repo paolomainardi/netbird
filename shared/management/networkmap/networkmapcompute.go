@@ -110,7 +110,7 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 		ForceRoutingPeerDNSResolution: forceRoutingPeerDNS,
 	}
 
-	relevantPeers, relevantGroups, relevantPolicies, relevantRoutes, authReqs := nmd.getPeersGroupsPoliciesRoutes(peerID, peer.SSHEnabled)
+	relevantPeers, relevantGroups, relevantPolicies, relevantRoutes, authReqs := nmd.getPeersGroupsPoliciesRoutes(peerID, peer.SSHEnabled, components)
 
 	if len(authReqs.neededGroupIDs) > 0 {
 		components.GroupIDToUserIDs = filterGroupIDToUserIDs(nmd.GroupIDToUserIDs, authReqs.neededGroupIDs)
@@ -253,6 +253,7 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 func (nmd *NetworkMapData) getPeersGroupsPoliciesRoutes(
 	peerID string,
 	peerSSHEnabled bool,
+	components *types.NetworkMapComponents,
 ) (map[string]*nmdata.Peer, map[string]*nmdata.Group, []*nmdata.Policy, []*nmdata.Route, authRequirements) {
 	relevantPeerIDs := make(map[string]*nmdata.Peer, len(nmd.Peers)/4)
 	relevantGroupIDs := make(map[string]*nmdata.Group, len(nmd.Groups)/4)
@@ -350,6 +351,44 @@ func (nmd *NetworkMapData) getPeersGroupsPoliciesRoutes(
 				continue
 			}
 
+			if rule.DestinationResource.Type == string(types.ResourceTypeSelf) {
+				target := nmd.Peers[peerID]
+				if _, allowed := nmd.AllowedUserIDs[target.UserID]; !allowed || target.UserID == "" || target.ProxyMeta.Embedded || len(policy.Rules) != 1 || rule.DestinationResource.ID != "" || len(rule.Destinations) > 0 {
+					continue
+				}
+				sources, destinations := nmd.selfRulePeers(policy, i, target.UserID)
+				var ends types.SelfEndpoints
+				for _, p := range sources {
+					if p.ID == peerID {
+						ends.LocalSource = true
+					} else {
+						ends.Sources = append(ends.Sources, p)
+						relevantPeerIDs[p.ID] = p
+					}
+				}
+				if ends.LocalSource {
+					for _, p := range destinations {
+						if p.ID != peerID {
+							ends.Destinations = append(ends.Destinations, p)
+							relevantPeerIDs[p.ID] = p
+						}
+					}
+				}
+				if len(ends.Sources)+len(ends.Destinations) == 0 {
+					continue
+				}
+				if components.SelfRules == nil {
+					components.SelfRules = make(map[*nmdata.PolicyRule]types.SelfEndpoints)
+				}
+				components.SelfRules[rule] = ends
+				if rule.Protocol == "netbird-ssh" {
+					for gid := range rule.AuthorizedGroups {
+						authReqs.neededGroupIDs[gid] = struct{}{}
+					}
+				}
+				policyRelevant = true
+				continue
+			}
 			if len(routeAccessControlGroups) > 0 {
 				for _, destGroupID := range rule.Destinations {
 					if _, needed := routeAccessControlGroups[destGroupID]; needed {

@@ -3,6 +3,7 @@ package types
 type ResourceType string
 
 const (
+	ResourceTypeSelf   ResourceType = "self"
 	ResourceTypePeer   ResourceType = "peer"
 	ResourceTypeDomain ResourceType = "domain"
 	ResourceTypeHost   ResourceType = "host"

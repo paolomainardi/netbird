@@ -4581,6 +4581,9 @@ type PolicyRule struct {
 	Description         *string   `json:"description,omitempty"`
 	DestinationResource *Resource `json:"destinationResource,omitempty"`
 
+	// DestinationSelf Select peers registered to the same human user as the source. Exclusive with other destinations.
+	DestinationSelf *bool `json:"destination_self,omitempty"`
+
 	// Destinations Policy rule destination group IDs
 	Destinations *[]GroupMinimum `json:"destinations,omitempty"`
 
@@ -4627,6 +4630,9 @@ type PolicyRuleMinimum struct {
 	// Description Policy rule friendly description
 	Description *string `json:"description,omitempty"`
 
+	// DestinationSelf Select peers registered to the same human user as the source. Exclusive with other destinations.
+	DestinationSelf *bool `json:"destination_self,omitempty"`
+
 	// Enabled Policy rule status
 	Enabled bool `json:"enabled"`
 
@@ -4663,6 +4669,9 @@ type PolicyRuleUpdate struct {
 	// Description Policy rule friendly description
 	Description         *string   `json:"description,omitempty"`
 	DestinationResource *Resource `json:"destinationResource,omitempty"`
+
+	// DestinationSelf Select peers registered to the same human user as the source. Exclusive with other destinations.
+	DestinationSelf *bool `json:"destination_self,omitempty"`
 
 	// Destinations Policy rule destination group IDs
 	Destinations *[]string `json:"destinations,omitempty"`
